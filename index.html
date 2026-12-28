@@ -77,7 +77,7 @@ function calcular(linhas){
   const ordem = e => e.m==='Transferência - Liquidação'||e.m==='Compra'||e.m==='Venda' ? (e.c?0:2) : 1;
   ev.sort((a,b)=> a.d.localeCompare(b.d) || ordem(a)-ordem(b));
 
-  const pos = {}, prov = [], vendas = [], opcoes = [], avisos = {}, recibos = [], exercicios = [];
+  const eventos = [], pos = {}, prov = [], vendas = [], opcoes = [], avisos = {}, recibos = [], exercicios = [];
   const P = t => pos[t] || (pos[t] = {t, q:0, custo:0, nome:'', semCusto:false});
   const avisar = (t,msg) => (avisos[t] || (avisos[t] = new Set())).add(msg);
   let futuros = 0, rendaFixa = 0;
@@ -104,10 +104,13 @@ function calcular(linhas){
         a.q+=e.q; a.custo+=e.v; if(!e.v){a.semCusto=true; avisar(e.t,'Há entrada sem preço no extrato. O preço médio pode estar abaixo do real.');} }
       else sair(a, e.q, e.v, e.d);
     } else if (e.m==='Bonificação em Ativos'){
+      eventos.push({d:e.d,t:e.t,tipo:'soma',q:e.q,v:0});
       a.q+=e.q; avisar(e.t,'Recebeu bonificação. O extrato não traz o custo atribuído, então ela entrou com custo zero.');
     } else if (e.m==='Grupamento' || e.m==='Desdobro'){
+      eventos.push({d:e.d,t:e.t,tipo:e.m==='Grupamento'?'fixa':'soma',q:e.q,v:0});
       if (e.m==='Grupamento') a.q = e.q; else a.q += e.q;
     } else if (e.m==='Fração em Ativos'){
+      eventos.push({d:e.d,t:e.t,tipo:'fracao',q:e.q});
       const medio = a.q>0?a.custo/a.q:0, usa=Math.min(e.q,a.q); a.q-=usa; a.custo-=medio*usa; if(a.q<1e-6){a.q=0;a.custo=0;}
     } else if (e.m==='Direitos de Subscrição - Exercido'){
       exercicios.push({b:base(e.t), q:e.q, v:e.v});
@@ -120,9 +123,11 @@ function calcular(linhas){
         recibos.splice(i,1);
         const j = exercicios.findIndex(x=>x.b===base(e.t) && x.q===e.q), x = j>=0?exercicios.splice(j,1)[0]:null;
         a.q+=e.q;
+        eventos.push({d:e.d,t:e.t,tipo:'soma',q:e.q,v:x?.v||0,incerto:!(x&&x.v)});
         if (x && x.v) a.custo+=x.v; else { a.semCusto=true; avisar(e.t,'Uma subscrição veio sem o valor pago. O preço médio pode estar abaixo do real.'); }
       } else if (antigo && (antigo.q>0 || a.troca===e.d)){
         a.troca=e.d;
+        eventos.push({d:e.d,t:e.t,tipo:'troca',q:e.q,de:TROCAS[e.t]});
         a.q+=e.q; a.custo+=antigo.custo; antigo.q=0; antigo.custo=0;
       }
     }
@@ -130,7 +135,7 @@ function calcular(linhas){
   // direitos e recibos de subscrição não são posição
   const carteira = Object.values(pos).filter(a=>a.q>1e-6 && !/^[A-Z]{4}(1|2|9|10|12|13)$/.test(a.t));
   const datas = ev.map(e=>e.d);
-  return {pos, carteira, prov, vendas, opcoes, futuros, rendaFixa,
+  return {eventos, pos, carteira, prov, vendas, opcoes, futuros, rendaFixa,
     avisos:Object.entries(avisos).map(([t,s])=>[t,[...s]]).sort(), de:datas[0], ate:datas[datas.length-1], n:ev.length};
 }
 
@@ -233,6 +238,32 @@ function lerPlanilha(w){
  return itens;
 }
 // proventos dos 12 meses até o fim do extrato, sem aluguel nem frações
+// vendas pelo preço médio de compra, usando o histórico de Negociação
+function vendasB3(){
+ const todos=negocios(), inicio=todos.reduce((m,n)=>n.d<m?n.d:m,'9999');
+ if(Date.parse(inicio)-Date.parse(R.de)>60*864e5)return null; // histórico curto demais
+ const vezes={}, principal={};
+ for(const n of todos) if(n.k!=='op'&&n.k!=='ex') vezes[n.t]=(vezes[n.t]||0)+1;
+ for(const [t] of Object.entries(vezes).sort((a,b)=>a[1]-b[1])) principal[t.slice(0,4)]=t;
+ const ev=[...todos.filter(n=>n.k!=='op').map(n=>({...n,t:n.k==='ex'?principal[n.t.slice(0,4)]||n.t:n.t,tipo:n.c?'compra':'venda'})),...R.eventos];
+ const ordem={compra:0,soma:1,fixa:1,troca:1,fracao:1,venda:2};
+ ev.sort((a,b)=>a.d.localeCompare(b.d)||ordem[a.tipo]-ordem[b.tipo]);
+ const pos={}, P=t=>pos[t]||(pos[t]={q:0,c:0,incerto:false}), vendas={};
+ const tirar=(a,q)=>{const u=Math.min(q,a.q), medio=a.q>0?a.c/a.q:0; a.q-=u; a.c-=medio*u; if(a.q<1e-6){a.q=0;a.c=0;a.incerto=false} return {u,custo:medio*u}};
+ for(const e of ev){
+  const a=P(e.t);
+  if(e.tipo==='compra'){a.q+=e.q;a.c+=e.v}
+  else if(e.tipo==='soma'){a.q+=e.q;a.c+=e.v;if(e.incerto)a.incerto=true}
+  else if(e.tipo==='fixa')a.q=e.q;
+  else if(e.tipo==='fracao')tirar(a,e.q);
+  else if(e.tipo==='troca'){const o=P(e.de);a.q+=e.q;a.c+=o.c;o.q=0;o.c=0}
+  else{
+   const incerto=a.incerto, x=tirar(a,e.q), k=e.d+'|'+e.t, v=vendas[k]||(vendas[k]={d:e.d,t:e.t,q:0,valor:0,custo:0,incerto:false});
+   v.q+=e.q;v.valor+=e.v;v.custo+=x.custo;if(incerto||e.q-x.u>1e-6)v.incerto=true;
+  }
+ }
+ return Object.values(vendas).sort((a,b)=>a.d.localeCompare(b.d));
+}
 function prov12(t){
  const de=new Date(Date.parse(R.ate)-365*864e5).toISOString().slice(0,10);
  return soma(R.prov.filter(p=>p.t===t&&p.d>de&&/^(Dividendo|Juros|Rendimento|Reembolso)/.test(p.tipo)),p=>p.v);
@@ -319,12 +350,17 @@ const telas={
   (ult?`<h2>Por ativo em ${ult}</h2>`+lista(Object.entries(at).sort((a,b)=>b[1]-a[1]).map(([t,v])=>`<li class="r"><b>${esc(t)}</b><span>${brl(v)}</span></li>`)):'');
  },
  Vendas(){
-  const ok=R.vendas.filter(v=>!v.incerto),an=grupo(ok,v=>v.d.slice(0,4),v=>v.valor-v.custo),op=grupo(R.opcoes,o=>o.d.slice(0,4),o=>o.v);
-  return '<p>Resultado aproximado, sem taxas nem impostos. Operações de day trade não aparecem como ações no extrato. Não use para o Imposto de Renda.</p><h2>Ações, FIIs, BDRs e Tesouro</h2>'+
-  lista(Object.keys(an).sort().reverse().map(a=>`<li class="r"><b>${a}</b><b class="${sinal(an[a])}">${brl(an[a])}</b></li>`))+
-  '<h2>Opções: prêmios recebidos menos pagos</h2>'+lista(Object.keys(op).sort().reverse().map(a=>`<li class="r"><b>${a}</b><b class="${sinal(op[a])}">${brl(op[a])}</b></li>`))+
-  (R.futuros?`<p>${R.futuros} registros de contratos futuros ficaram de fora, porque o extrato não informa o valor.</p>`:'')+
-  '<h2>Últimas vendas</h2>'+lista(ok.slice(-20).reverse().map(v=>item(v.t,dt(v.d),brl(v.valor-v.custo),'venda de '+brl(v.valor),sinal(v.valor-v.custo))));
+  const b3=vendasB3(), tesouro=R.vendas.filter(v=>v.t.startsWith('Tesouro'));
+  const todas=(b3?[...b3,...tesouro]:[...R.vendas]).sort((a,b)=>a.d.localeCompare(b.d));
+  const ok=todas.filter(v=>!v.incerto), fora=todas.length-ok.length;
+  const ops=b3?negocios().filter(n=>n.k==='op').map(n=>({d:n.d,v:n.c?-n.v:n.v})):R.opcoes;
+  const an=grupo(ok,v=>v.d.slice(0,4),v=>v.valor-v.custo), op=grupo(ops,o=>o.d.slice(0,4),o=>o.v);
+  const porAno=o=>lista(Object.keys(o).sort().reverse().map(a=>`<li class="r"><b>${a}</b><b class="${sinal(o[a])}">${brl(o[a])}</b></li>`));
+  return (b3?'<p>Resultado pelo preço médio de compra, com o histórico de Negociação da B3.':'<p><b>Importe o histórico completo de Negociação.</b> Sem ele, os valores abaixo são aproximados.')+' Sem taxas nem impostos, e sem separar day trade. Não use para o Imposto de Renda.</p>'+
+  '<h2>Ações, FIIs, ETFs, BDRs e Tesouro</h2>'+porAno(an)+
+  (fora?`<p>${fora} vendas ficaram de fora porque falta o custo completo da compra.</p>`:'')+
+  '<h2>Opções: prêmios recebidos menos pagos</h2>'+porAno(op)+
+  '<h2>Últimas vendas</h2>'+lista(ok.slice(-30).reverse().map(v=>item(v.t,dt(v.d)+(v.q?' · '+qt(v.q)+' un.':''),brl(v.valor-v.custo),'venda de '+brl(v.valor),sinal(v.valor-v.custo))));
  },
  Lançar(){
   const hoje=new Date().toLocaleDateString('sv-SE'), u=ultimaNeg();
