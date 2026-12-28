@@ -239,6 +239,21 @@ function lerPlanilha(w){
 }
 // proventos dos 12 meses até o fim do extrato, sem aluguel nem frações
 // vendas pelo preço médio de compra, usando o histórico de Negociação
+let anoOp='';
+function detalheOpcoes(){
+ const todos=negocios(), ops=todos.filter(n=>n.k==='op');
+ if(!ops.length)return '<p>Para ver cada operação, importe a Negociação.</p>';
+ const vezes={}, principal={};
+ for(const n of todos) if(n.k!=='op'&&n.k!=='ex') vezes[n.t]=(vezes[n.t]||0)+1;
+ for(const [t] of Object.entries(vezes).sort((a,b)=>a[1]-b[1])) principal[t.slice(0,4)]=t;
+ const anos=[...new Set(ops.map(o=>o.d.slice(0,4)))].sort().reverse();
+ if(!anos.includes(anoOp))anoOp=anos[0];
+ const doAno=ops.filter(o=>o.d.startsWith(anoOp)).sort((a,b)=>b.d.localeCompare(a.d));
+ const por=grupo(doAno,o=>principal[o.t.slice(0,4)]||o.t.slice(0,4),o=>o.c?-o.v:o.v);
+ return `<p><label for="ao">Ano do detalhe</label> <select id="ao">${anos.map(a=>`<option${a===anoOp?' selected':''}>${a}</option>`).join('')}</select></p>`+
+  '<h2>Opções por ativo</h2>'+lista(Object.entries(por).sort((a,b)=>b[1]-a[1]).map(([t,v])=>`<li class="r"><b>${esc(t)}</b><b class="${sinal(v)}">${brl(v)}</b></li>`))+
+  `<h2>Operações com opções (${doAno.length})</h2>`+lista(doAno.map(o=>item(o.t,`${dt(o.d)} · ${o.c?'compra':'venda'} de ${qt(o.q)} a ${brl(o.p)}`,brl(o.c?-o.v:o.v),'',sinal(o.c?-o.v:o.v))));
+}
 function vendasB3(){
  const todos=negocios(), inicio=todos.reduce((m,n)=>n.d<m?n.d:m,'9999');
  if(Date.parse(inicio)-Date.parse(R.de)>60*864e5)return null; // histórico curto demais
@@ -275,6 +290,7 @@ let cot={},token='',buscando=false,aviso='';
 try{cot=JSON.parse(localStorage.getItem(KEY+'-cot'))||{};token=localStorage.getItem(KEY+'-token')||''}catch(_){}
 async function cotar(){
  if(!R||!token||buscando)return;
+ if(posicoes().every(a=>a.t.startsWith('Tesouro')||Date.now()-(cot[a.t]?.em||0)<30*6e4)){aviso='As cotações foram consultadas há menos de 30 minutos.';return desenhar()}
  buscando=true;aviso='Atualizando cotações…';desenhar();
  const falhas=[];
  for(const a of posicoes()){
@@ -282,8 +298,8 @@ async function cotar(){
   try{
    const r=await fetch('https://brapi.dev/api/quote/'+encodeURIComponent(a.t),{headers:{Authorization:'Bearer '+token}});
    if(r.status===401){aviso='A brapi recusou a chave. Confira e salve de novo.';buscando=false;return desenhar()}
-   const p=(await r.json()).results?.[0]?.regularMarketPrice;
-   if(p>0)cot[a.t]={p,em:Date.now()};else falhas.push(a.t);
+   const q=(await r.json()).results?.[0], p=q?.regularMarketPrice;
+   if(p>0)cot[a.t]={p,v:q.regularMarketChangePercent,em:Date.now()};else falhas.push(a.t);
   }catch(_){falhas.push(a.t)}
  }
  try{localStorage.setItem(KEY+'-cot',JSON.stringify(cot))}catch(_){}
@@ -317,7 +333,7 @@ function posicoes(){
   const x=typeof v==='number'?{q:v}:v, a=m[t]||calc(t), medio=x.pm||pm(a)||pm(calc(t));
   if(x.q>0) m[t]={...a,t,q:x.q,custo:medio*x.q,pmc:x.pm||a.pmc,ajustada:true,semPreco:!medio,semCusto:x.pm?false:a.semCusto}; else delete m[t];
  }
- for(const a of Object.values(m)) if(cot[a.t]) a.preco=cot[a.t].p;
+ for(const a of Object.values(m)) if(cot[a.t]){a.preco=cot[a.t].p;if(Number.isFinite(cot[a.t].v))a.variacao=cot[a.t].v}
  return Object.values(m);
 }
 const soma=(a,f)=>a.reduce((s,x)=>s+f(x),0);
@@ -331,14 +347,14 @@ const telas={
   const acoes=c.filter(a=>!a.t.startsWith('Tesouro'));
   const comp=acoes.filter(a=>a.preco&&!a.semPreco), custo=soma(comp,a=>a.custo), res=soma(comp,valor)-custo;
   const base=acoes.filter(a=>doc(a)!==null), bc=soma(base,custoCompra), dy=bc?soma(base,a=>prov12(a.t))/bc*100:0;
-  const topo=(snap?`<p class="big">${brl(tot)}</p><p>Valor de mercado no fechamento, pela Posição da B3${snap.data?' de '+snap.data:''}.</p>`+
+  const topo=(snap?`<p class="big">${brl(tot)}</p><p>${Object.keys(cot).length?'Valor de mercado pelas últimas cotações consultadas.':'Valor de mercado no fechamento, pela Posição da B3'+(snap.data?' de '+snap.data:'')+'.'}</p>`+
     (custo>0?`<p class="${sinal(res)}">Ações: ${brl(res)} (${qt(res/custo*100)}%) sobre custo de ${brl(custo)}</p>`:'')
    :`<p class="big">${brl(tot)}</p><p>Custo de compra. Importe também o relatório de Posição da B3 para ver quantidades atuais e valor de mercado.</p>`)+
    `<p>Dividend on cost (12 meses): <b>${qt(dy)}%</b></p>`+
    (acoes.every(a=>a.liquido)?'<p><small>Custo líquido pela B3, desde a última vez que cada ação zerou: compras − vendas − proventos − opções. Sem taxas.</small></p>':'<p><small>Para o custo líquido, importe o histórico completo de Negociação. Sem ele, o preço médio é aproximado.</small></p>');
   return topo+caixaCotacao()+'<h2>Posições</h2>'+
   lista(c.map(a=>{const pct=tot?valor(a)/tot*100:0, l=a.preco&&!a.semPreco&&a.custo>0?valor(a)-a.custo:null, y=a.t.startsWith('Tesouro')?null:doc(a);
-   return `<li><div class="r"><b>${esc(a.t)}</b><b>${valor(a)?brl(valor(a)):'sem preço'}</b></div><div class="r"><small>${qt(a.q)}${a.semPreco?' unidades':` · custo ${brl(a.custo)}`}</small><small>${qt(pct)}%${l===null?'':` · <span class="${sinal(l)}">${qt(l/a.custo*100)}%</span>`}</small></div>${a.semPreco?'':`<div class="r"><small>${a.liquido?'Equilíbrio':'Preço médio'} ${brl(a.custo/a.q)}${a.pmc&&a.liquido?' · compra '+brl(a.pmc):''}</small><small>${y===null?'':'DY on cost '+qt(y)+'%'}</small></div>`}${a.planilha?`<small>Na sua planilha: custo ${brl(a.planilha)}</small><br>`:''}${a.semCusto||a.aLiquidar||a.ajustada?`<small>${[a.semCusto&&'preço incompleto',a.aLiquidar&&'com negócios a liquidar',a.ajustada&&'ajustada'].filter(Boolean).join(' · ')}</small>`:''}<div class="bar" style="width:${pct}%"></div><button class="link" data-abrir="${esc(a.t)}">Corrigir</button>${aberto===a.t?`<div><p><label for="nq">Quantidade de ${esc(a.t)}</label> <input id="nq" type="number" min="0" step="any" value="${+a.q.toFixed(2)}"></p><p><label for="np">Preço médio</label> <input id="np" type="number" min="0" step="any" value="${a.semPreco?'':+(a.custo/a.q).toFixed(2)}"></p><button class="btn" data-salvar="${esc(a.t)}">Salvar</button>${a.ajustada?` <button class="link" data-desfazer="${esc(a.t)}">Voltar ao cálculo</button>`:''}</div>`:''}</li>`}))+
+   return `<li><div class="r"><b>${esc(a.t)}</b><b>${valor(a)?brl(valor(a)):'sem preço'}</b></div><div class="r"><small>${qt(a.q)}${a.semPreco?' unidades':` · custo ${brl(a.custo)}`}</small><small>${qt(pct)}%${l===null?'':` · <span class="${sinal(l)}">${qt(l/a.custo*100)}%</span>`}</small></div>${a.semPreco?'':`<div class="r"><small>${a.liquido?'Equilíbrio':'Preço médio'} ${brl(a.custo/a.q)}${a.pmc&&a.liquido?' · compra '+brl(a.pmc):''}</small><small>${y===null?'':'DY on cost '+qt(y)+'%'}</small></div>`}${a.planilha?`<small>Na sua planilha: custo ${brl(a.planilha)}</small><br>`:''}${a.semCusto||a.aLiquidar||a.ajustada?`<small>${[a.semCusto&&'preço incompleto',a.aLiquidar&&'com negócios a liquidar',a.ajustada&&'ajustada'].filter(Boolean).join(' · ')}</small>`:''}<div class="bar" style="width:${pct}%"></div><div class="r"><span>${a.preco?(a.t.startsWith('Tesouro')?'Valor unitário ':'Cotação ')+'<b>'+brl(a.preco)+'</b>':'Sem cotação'}</span>${a.variacao===undefined?'':`<small class="${sinal(a.variacao)}">${a.variacao>0?'+':''}${qt(a.variacao)}% no dia</small>`}</div><button class="link" data-abrir="${esc(a.t)}">Corrigir</button>${aberto===a.t?`<div><p><label for="nq">Quantidade de ${esc(a.t)}</label> <input id="nq" type="number" min="0" step="any" value="${+a.q.toFixed(2)}"></p><p><label for="np">Preço médio</label> <input id="np" type="number" min="0" step="any" value="${a.semPreco?'':+(a.custo/a.q).toFixed(2)}"></p><button class="btn" data-salvar="${esc(a.t)}">Salvar</button>${a.ajustada?` <button class="link" data-desfazer="${esc(a.t)}">Voltar ao cálculo</button>`:''}</div>`:''}</li>`}))+
   '<h2>Falta um ativo?</h2><p><label for="nt">Código</label> <input id="nt" size="8"> <label for="nn">Quantidade</label> <input id="nn" type="number" min="0" step="any"> <button class="btn" data-novo="1">Adicionar</button></p>'+
   (R.rendaFixa?'<p>CDB e LCA ainda não entram na carteira.</p>':'');
  },
@@ -359,7 +375,7 @@ const telas={
   return (b3?'<p>Resultado pelo preço médio de compra, com o histórico de Negociação da B3.':'<p><b>Importe o histórico completo de Negociação.</b> Sem ele, os valores abaixo são aproximados.')+' Sem taxas nem impostos, e sem separar day trade. Não use para o Imposto de Renda.</p>'+
   '<h2>Ações, FIIs, ETFs, BDRs e Tesouro</h2>'+porAno(an)+
   (fora?`<p>${fora} vendas ficaram de fora porque falta o custo completo da compra.</p>`:'')+
-  '<h2>Opções: prêmios recebidos menos pagos</h2>'+porAno(op)+
+  '<h2>Opções: prêmios recebidos menos pagos</h2>'+porAno(op)+detalheOpcoes()+
   '<h2>Últimas vendas</h2>'+lista(ok.slice(-30).reverse().map(v=>item(v.t,dt(v.d)+(v.q?' · '+qt(v.q)+' un.':''),brl(v.valor-v.custo),'venda de '+brl(v.valor),sinal(v.valor-v.custo))));
  },
  Lançar(){
@@ -402,6 +418,7 @@ $('v').onclick=e=>{
  aberto='';try{localStorage.setItem(KEY+'-aj',JSON.stringify(aj))}catch(_){$('msg').textContent='Este navegador não deixou salvar o ajuste.'}
  desenhar();
 };
+$('v').onchange=e=>{if(e.target.id==='ao'){anoOp=e.target.value;desenhar()}};
 document.querySelector('nav').onclick=e=>{if(e.target.tagName==='BUTTON'){aba=e.target.textContent;desenhar()}};
 $('f').onchange=async e=>{
  const fs=[...e.target.files];if(!fs.length)return;$('msg').textContent='Lendo arquivos…';
