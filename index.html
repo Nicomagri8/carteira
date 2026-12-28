@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0}[hidden]{display:none!important}</style>
+<title>Minha carteira B3</title>
+<meta name="claude:search" content="Controle de investimentos no celular a partir do extrato de Movimentação da B3. Importe os arquivos Excel para ver posição, preço médio, proventos e resultado das vendas. Os dados ficam apenas no aparelho.">
+<style>
+/* uma coluna, abas no topo */
+:root{--bg:#f3f6f8;--card:#fff;--fg:#14222e;--mut:#5b6b78;--line:#dbe3e9;--ac:#0b6e8a;--pos:#137a4b;--neg:#b23a3a}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e151b;--card:#17212a;--fg:#e6edf2;--mut:#93a4b1;--line:#27353f;--ac:#4cc0dc;--pos:#55c892;--neg:#ee8080;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e151b;--card:#17212a;--fg:#e6edf2;--mut:#93a4b1;--line:#27353f;--ac:#4cc0dc;--pos:#55c892;--neg:#ee8080;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:620px;margin:auto;padding-block:18px 40px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:13px;color:var(--mut);margin:20px 0 6px;font-weight:600}
+p{margin:4px 0;color:var(--mut)}
+.btn{display:inline-block;background:var(--ac);color:var(--card);border:0;border-radius:8px;padding:11px 16px;font:inherit;font-weight:600;cursor:pointer}
+.link{background:none;border:0;color:var(--mut);text-decoration:underline;font:inherit;cursor:pointer;padding:8px 0}
+select,input:not([type=file]){font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);max-width:130px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}input:focus-visible+label,button:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+nav{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-top:16px}
+nav button{flex:1;background:none;border:0;border-bottom:3px solid transparent;color:var(--mut);font:inherit;padding:9px 0;cursor:pointer}
+nav button[aria-selected=true]{color:var(--fg);border-color:var(--ac);font-weight:600}
+.big{color:var(--fg);font-size:30px;font-weight:700;margin:14px 0 0}
+ul{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:10px}
+li{padding:10px 12px;border-bottom:1px solid var(--line)}li:last-child{border:0}
+.r{display:flex;justify-content:space-between;gap:12px}.r>*{min-width:0}.r b{font-weight:600}
+small{color:var(--mut)}.bar{height:4px;background:var(--ac);border-radius:2px;margin-top:5px}
+.p{color:var(--pos)}.n{color:var(--neg)}
+</style>
+</head>
+<body>
+
+<main>
+<h1>Minha carteira B3</h1>
+<p id="info">Importe os Excel de Movimentação, Posição e Negociação baixados em investidor.b3.com.br. Pode escolher vários de uma vez.</p>
+<p><input type="file" id="f" accept=".xlsx" multiple aria-label="Arquivos Excel"><label class="btn" for="f">Importar extratos</label></p>
+<p id="msg" role="status"></p>
+<div id="app" hidden>
+<nav role="tablist"></nav><section id="v"></section>
+<p><button class="link" id="del">Apagar dados deste aparelho</button></p>
+</div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+// Motor de cálculo: recebe linhas do extrato "Movimentação" da B3
+const num = v => typeof v === 'number' ? v : (parseFloat(String(v).replace(/\./g,'').replace(',','.')) || 0);
+const iso = s => String(s).split('/').reverse().join('-');
+const COLS = ['Entrada/Saída','Data','Movimentação','Produto','Instituição','Quantidade','Preço unitário','Valor da Operação'];
+
+// Períodos repetidos entre arquivos: cada linha vale o máximo de vezes que aparece em um mesmo arquivo
+function juntar(arquivos){
+  const total = new Map();
+  for (const linhas of arquivos){
+    const c = new Map();
+    for (const l of linhas){ const k = JSON.stringify(COLS.map(x=>l[x])); c.set(k,(c.get(k)||0)+1); }
+    for (const [k,n] of c) total.set(k, Math.max(n, total.get(k)||0));
+  }
+  const out = [];
+  for (const [k,n] of total){ const a = JSON.parse(k); for(let i=0;i<n;i++) out.push(Object.fromEntries(COLS.map((x,j)=>[x,a[j]]))); }
+  return out;
+}
+
+const PROVENTOS = /^(Dividendo|Juros Sobre Capital Próprio|Rendimento|Reembolso|Leilão de Fração|Resgate$|PAGAMENTO DE JUROS|Empréstimo)/;
+const TROCAS = {TVRI11:'BBPO11', RVBI11:'BLMR11'}; // novo código : antigo
+const base = t => t.replace(/\d+$/,'');
+
+function calcular(linhas){
+  const ev = linhas.map(l=>{
+    const p = String(l['Produto']).trim(), partes = p.split(' - ');
+    let t = partes[0].trim();
+    if (t.startsWith('Opção') || t==='CDB' || t==='LCA') t = partes[0].trim()+' '+partes[1].trim();
+    return {t, d:iso(l['Data']), m:String(l['Movimentação']).trim(), c:l['Entrada/Saída']==='Credito',
+      q:num(l['Quantidade']), v:num(l['Valor da Operação']), nome:partes.slice(1).join(' - ').trim()};
+  });
+  const ordem = e => e.m==='Transferência - Liquidação'||e.m==='Compra'||e.m==='Venda' ? (e.c?0:2) : 1;
+  ev.sort((a,b)=> a.d.localeCompare(b.d) || ordem(a)-ordem(b));
+
+  const pos = {}, prov = [], vendas = [], opcoes = [], avisos = {}, recibos = [], exercicios = [];
+  const P = t => pos[t] || (pos[t] = {t, q:0, custo:0, nome:'', semCusto:false});
+  const avisar = (t,msg) => (avisos[t] || (avisos[t] = new Set())).add(msg);
+  let futuros = 0, rendaFixa = 0;
+
+  function sair(a, q, valor, d){
+    const usa = Math.min(q, a.q), medio = a.q>0 ? a.custo/a.q : 0;
+    if (q - usa > 1e-6) avisar(a.t,'Há venda sem compra correspondente. Falta histórico anterior ao primeiro arquivo, ou foi venda a descoberto.');
+    if (valor>0 && usa>0) vendas.push({t:a.t, d, valor:valor*usa/q, custo:medio*usa, incerto:a.semCusto});
+    a.custo -= medio*usa; a.q -= usa;
+    if (a.q < 1e-6){ a.q=0; a.custo=0; a.semCusto=false; }
+  }
+
+  for (const e of ev){
+    if (PROVENTOS.test(e.m)){ if (e.v) prov.push({t:e.t, d:e.d, v:e.c?e.v:-e.v, tipo:e.m.replace(' - Transferido','')}); continue; }
+    if (e.t==='Futuro'){ futuros++; continue; }
+    if (e.t.startsWith('Opção')){ if (e.m==='Compra'||e.m==='Venda') opcoes.push({d:e.d, v:e.c?-e.v:e.v}); continue; }
+    if (/^(CDB|LCA|LCI)\b/.test(e.t)){ rendaFixa++; continue; }
+    const a = P(e.t); if (e.nome) a.nome = e.nome;
+    const tesouro = e.t.startsWith('Tesouro');
+    if (e.m==='Transferência - Liquidação' || (tesouro && (e.m==='Compra'||e.m==='Venda'))){
+      // débito sem preço é tratado como ação alugada: continua sua, e o crédito seguinte é a devolução
+      if (!tesouro && !e.c && !e.v && a.q>0){ a.emp=(a.emp||0)+e.q; continue; }
+      if (e.c){ const volta=Math.min(a.emp||0,e.q); if(volta){ a.emp-=volta; if(e.v) e.v*=(e.q-volta)/e.q; e.q-=volta; if(!e.q) continue; }
+        a.q+=e.q; a.custo+=e.v; if(!e.v){a.semCusto=true; avisar(e.t,'Há entrada sem preço no extrato. O preço médio pode estar abaixo do real.');} }
+      else sair(a, e.q, e.v, e.d);
+    } else if (e.m==='Bonificação em Ativos'){
+      a.q+=e.q; avisar(e.t,'Recebeu bonificação. O extrato não traz o custo atribuído, então ela entrou com custo zero.');
+    } else if (e.m==='Grupamento' || e.m==='Desdobro'){
+      if (e.m==='Grupamento') a.q = e.q; else a.q += e.q;
+    } else if (e.m==='Fração em Ativos'){
+      const medio = a.q>0?a.custo/a.q:0, usa=Math.min(e.q,a.q); a.q-=usa; a.custo-=medio*usa; if(a.q<1e-6){a.q=0;a.custo=0;}
+    } else if (e.m==='Direitos de Subscrição - Exercido'){
+      exercicios.push({b:base(e.t), q:e.q, v:e.v});
+    } else if (e.m==='Recibo de Subscrição'){
+      recibos.push({b:base(e.t), q:e.q});
+    } else if (e.m==='Atualização'){
+      const i = recibos.findIndex(r=>r.b===base(e.t) && r.q===e.q);
+      const antigo = TROCAS[e.t] && pos[TROCAS[e.t]];
+      if (i>=0){
+        recibos.splice(i,1);
+        const j = exercicios.findIndex(x=>x.b===base(e.t) && x.q===e.q), x = j>=0?exercicios.splice(j,1)[0]:null;
+        a.q+=e.q;
+        if (x && x.v) a.custo+=x.v; else { a.semCusto=true; avisar(e.t,'Uma subscrição veio sem o valor pago. O preço médio pode estar abaixo do real.'); }
+      } else if (antigo && (antigo.q>0 || a.troca===e.d)){
+        a.troca=e.d;
+        a.q+=e.q; a.custo+=antigo.custo; antigo.q=0; antigo.custo=0;
+      }
+    }
+  }
+  // direitos e recibos de subscrição não são posição
+  const carteira = Object.values(pos).filter(a=>a.q>1e-6 && !/^[A-Z]{4}(1|2|9|10|12|13)$/.test(a.t));
+  const datas = ev.map(e=>e.d);
+  return {pos, carteira, prov, vendas, opcoes, futuros, rendaFixa,
+    avisos:Object.entries(avisos).map(([t,s])=>[t,[...s]]).sort(), de:datas[0], ate:datas[datas.length-1], n:ev.length};
+}
+
+const $=i=>document.getElementById(i), KEY='carteira-b3';
+const brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const qt=v=>v.toLocaleString('pt-BR',{maximumFractionDigits:2});
+const dt=d=>d.split('-').reverse().join('/');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let linhas=[],R=null,aba='Carteira',aj={},aberto='';
+try{aj=JSON.parse(localStorage.getItem(KEY+'-aj'))||{}}catch(_){}
+let snap=null;
+try{snap=JSON.parse(localStorage.getItem(KEY+'-pos'))}catch(_){}
+// relatório de Posição: soma ações livres e alugadas (doador); opções e renda fixa ficam de fora
+function lerPosicao(w,nome){
+ const itens={};
+ for(const n of w.SheetNames){
+  if(/op[çc][õo]es|renda fixa/i.test(n))continue;
+  for(const l of XLSX.utils.sheet_to_json(w.Sheets[n])){
+   const q=num(l['Quantidade']??0); if(!l['Produto']||!q)continue;
+   if(/empr[ée]st/i.test(n)&&l['Natureza']!=='Doador')continue;
+   const p=String(l['Produto']).trim(), t=p.startsWith('Tesouro')?p:p.split(' - ')[0].trim();
+   const preco=num(l['Preço de Fechamento']??0)||num(l['Valor Atualizado']??0)/q;
+   const i=itens[t]||(itens[t]={q:0,preco}); i.q+=q;
+   if(t.startsWith('Tesouro'))i.aplicado=num(l['Valor Aplicado']??0);
+  }
+ }
+ const d=nome.match(/(\d{4})-(\d{2})-(\d{2})/);
+ return {data:d?`${d[3]}/${d[2]}/${d[1]}`:'',itens};
+}
+let neg=[];
+try{neg=JSON.parse(localStorage.getItem(KEY+'-neg'))||[]}catch(_){}
+function lerNegociacao(linhasNeg){
+ return linhasNeg.filter(l=>!/futuro|termo|renda fixa/i.test(l['Mercado'])).map(l=>({
+  d:iso(l['Data do Negócio']),c:l['Tipo de Movimentação']==='Compra',k:/^op[çc]/i.test(l['Mercado'])?'op':/exerc/i.test(l['Mercado'])?'ex':'ac',
+  t:String(l['Código de Negociação']).trim().replace(/(\d)[FE]$/,'$1'),q:num(l['Quantidade']),p:num(l['Preço']),v:num(l['Valor'])}));
+}
+// custo só com dados da B3, desde a última vez em que a posição zerou:
+// compras − vendas − proventos − resultado das opções
+function custoB3(){
+ const todos=negocios(), raiz=t=>t.slice(0,4), vezes={}, principal={}, tr={};
+ for(const n of todos) if(n.k!=='op'&&n.k!=='ex') vezes[n.t]=(vezes[n.t]||0)+1;
+ for(const [t,q] of Object.entries(vezes).sort((a,b)=>a[1]-b[1])) principal[raiz(t)]=t;
+ const P=t=>tr[t]||(tr[t]=[]);
+ for(const n of todos) if(n.k!=='op') P(n.k==='ex'?principal[raiz(n.t)]||n.t:n.t).push(n);
+ for(const l of linhas) if(l['Movimentação']==='Bonificação em Ativos') P(String(l['Produto']).split(' - ')[0].trim()).push({d:iso(l['Data']),c:true,q:num(l['Quantidade']),v:0,bonus:true});
+ const out={};
+ for(const [t,a] of Object.entries(tr)){
+  a.sort((x,y)=>x.d.localeCompare(y.d)||y.c-x.c);
+  let q=0,C=0,qc=0,V=0,ini='';
+  for(const n of a){
+   if(q<1e-6){q=0;C=qc=V=0;ini=n.d}
+   if(n.c){q+=n.q;C+=n.v;if(!n.bonus)qc+=n.q}else{q-=n.q;V+=n.v}
+  }
+  if(q<1e-6||!qc)continue;
+  const div=soma(R.prov.filter(p=>p.t===t&&p.d>=ini&&!/^Empr/.test(p.tipo)),p=>p.v);
+  const op=principal[raiz(t)]===t?soma(todos.filter(n=>n.k==='op'&&n.d>=ini&&raiz(n.t)===raiz(t)),n=>n.c?-n.v:n.v):0;
+  out[t]={q,custo:C-V-div-op,pm:C/qc};
+ }
+ return out;
+}
+let man=[];
+try{man=JSON.parse(localStorage.getItem(KEY+'-man'))||[]}catch(_){}
+const ultimaNeg=()=>neg.reduce((m,n)=>n.d>m?n.d:m,'');
+// lançamentos digitados valem até a B3 cobrir a data deles
+const negocios=()=>{const u=ultimaNeg();return [...neg,...man.filter(n=>n.d>u)]};
+function juntarNeg(a,b){
+ const chave=x=>JSON.stringify([x.d,x.c,x.t,x.q,x.p]), tem={};
+ a.forEach(x=>tem[chave(x)]=(tem[chave(x)]||0)+1);
+ return [...a,...b.filter(x=>!(tem[chave(x)]-->0))];
+}
+function pendentes(){
+ const todos=negocios(); if(!todos.length)return [];
+ const liq=linhas.filter(l=>l['Movimentação']==='Transferência - Liquidação').map(l=>({d:iso(l['Data']),c:l['Entrada/Saída']==='Credito',
+  t:String(l['Produto']).split(' - ')[0].trim(),q:num(l['Quantidade']),p:num(l['Preço unitário'])}));
+ const corte=new Date(Date.parse(R.ate)-4*864e5).toISOString().slice(0,10);
+ const s=snap?.data?snap.data.split('/').reverse().join('-'):'';
+ const naPosicao=s?new Date(Date.parse(s)-7*864e5).toISOString().slice(0,10):'';
+ return todos.filter(n=>{
+  if(n.d<=naPosicao)return false;
+  if(n.d<corte||n.k==='op'||n.k==='ex')return false;
+  const i=liq.findIndex(l=>l.t===n.t&&l.c===n.c&&l.q===n.q&&Math.abs(l.p-n.p)<0.006&&l.d>n.d);
+  if(i<0)return true; liq.splice(i,1); return false;
+ });
+}
+let plan=null;
+try{plan=JSON.parse(localStorage.getItem(KEY+'-plan'))}catch(_){}
+// planilha própria: custo líquido = compras − vendas − proventos − resultado das opções
+function lerPlanilha(w){
+ const aba=n=>w.Sheets[n]?XLSX.utils.sheet_to_json(w.Sheets[n],{range:2}):[];
+ const m={}, P=t=>m[t]||(m[t]={c:0,v:0,qc:0,q:0,div:0,op:0}), tk=x=>String(x||'').trim();
+ for(const l of aba('Operações')){const t=tk(l['Ticker']),q=num(l['Quantidade']??0);if(!t||!q)continue;
+  const a=P(t),f=num(l['Financeiro']??0);
+  if(l['Operação']==='COMPRA'){a.c+=f;a.qc+=q;a.q+=q}else if(l['Operação']==='VENDA'){a.v+=f;a.q-=q}}
+ for(const l of aba('Dividendos')){const t=tk(l['Ticker']);if(m[t])m[t].div+=num(l['Valor Líquido']??0)}
+ for(const l of aba('Opções')){const t=tk(l['AÇÃO']);if(m[t])m[t].op+=num(l['Fluxo Líquido']??0)}
+ const itens={};
+ for(const [t,a] of Object.entries(m)) if(a.q>0) itens[t]={q:a.q,custo:a.c-a.v-a.div-a.op,pm:a.qc?a.c/a.qc:0};
+ const cart=w.Sheets['Carteira'];
+ for(let i=45;cart&&i<=47;i++){const n=cart['A'+i]?.v,q=cart['B'+i]?.v,c=cart['C'+i]?.v;if(n&&q>0&&c>0)itens[n]={q,custo:c,pm:c/q}}
+ return itens;
+}
+// proventos dos 12 meses até o fim do extrato, sem aluguel nem frações
+function prov12(t){
+ const de=new Date(Date.parse(R.ate)-365*864e5).toISOString().slice(0,10);
+ return soma(R.prov.filter(p=>p.t===t&&p.d>de&&/^(Dividendo|Juros|Rendimento|Reembolso)/.test(p.tipo)),p=>p.v);
+}
+const custoCompra=a=>a.pmc?a.pmc*a.q:a.custo;
+const doc=a=>!a.semPreco&&custoCompra(a)>0?prov12(a.t)/custoCompra(a)*100:null;
+// cotações da brapi, guardadas no aparelho
+let cot={},token='',buscando=false,aviso='';
+try{cot=JSON.parse(localStorage.getItem(KEY+'-cot'))||{};token=localStorage.getItem(KEY+'-token')||''}catch(_){}
+async function cotar(){
+ if(!R||!token||buscando)return;
+ buscando=true;aviso='Atualizando cotações…';desenhar();
+ const falhas=[];
+ for(const a of posicoes()){
+  if(a.t.startsWith('Tesouro')||Date.now()-(cot[a.t]?.em||0)<30*6e4)continue;
+  try{
+   const r=await fetch('https://brapi.dev/api/quote/'+encodeURIComponent(a.t),{headers:{Authorization:'Bearer '+token}});
+   if(r.status===401){aviso='A brapi recusou a chave. Confira e salve de novo.';buscando=false;return desenhar()}
+   const p=(await r.json()).results?.[0]?.regularMarketPrice;
+   if(p>0)cot[a.t]={p,em:Date.now()};else falhas.push(a.t);
+  }catch(_){falhas.push(a.t)}
+ }
+ try{localStorage.setItem(KEY+'-cot',JSON.stringify(cot))}catch(_){}
+ buscando=false;aviso=falhas.length?'Sem cotação para: '+falhas.join(', '):'';desenhar();
+}
+function caixaCotacao(){
+ const horas=Object.values(cot).map(c=>c.em), quando=horas.length?new Date(Math.max(...horas)).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}):'';
+ return (token?`<p><button class="btn" data-cotar="1">Atualizar cotações</button> <button class="link" data-trocar="1">Trocar chave</button></p>`
+  :'<p><label for="tk">Chave da brapi</label> <input id="tk" type="password" autocomplete="off"> <button class="btn" data-token="1">Salvar chave</button></p>')+
+  (quando?`<p><small>Cotações da brapi consultadas em ${quando}.</small></p>`:'')+(aviso?`<p role="status">${esc(aviso)}</p>`:'');
+}
+function posicoes(){
+ const calc=t=>R.pos[t]||{t,q:0,custo:0}, pm=a=>a.q>0?a.custo/a.q:0;
+ const m={};
+ if(snap) for(const [t,i] of Object.entries(snap.itens)){const a=calc(t);m[t]={...a,t,q:i.q,custo:pm(a)*i.q,semPreco:!pm(a),preco:i.preco}}
+ else for(const a of R.carteira) m[a.t]={...a};
+ for(const n of pendentes()){
+  const a=m[n.t]||{...calc(n.t),t:n.t,q:0,custo:0,preco:n.p}, medio=a.q>0?a.custo/a.q:0;
+  if(n.c){a.q+=n.q;a.custo+=n.v}else{const u=Math.min(n.q,a.q);a.q-=u;a.custo-=medio*u}
+  a.aLiquidar=true; if(a.q>0) m[n.t]=a; else delete m[n.t];
+ }
+ const b3=custoB3();
+ for(const a of Object.values(m)){
+  const x=b3[a.t], y=plan&&plan[a.t];
+  if(y)a.planilha=y.custo;
+  // só usa o histórico quando a quantidade dele confere com a posição
+  if(x&&Math.abs(x.q-a.q)<0.5){a.custo=x.custo;a.pmc=x.pm;a.semPreco=false;a.semCusto=false;a.liquido=true}
+  const ap=snap?.itens[a.t]?.aplicado; if(ap){a.custo=ap;a.semPreco=false}
+ }
+ for(const [t,v] of Object.entries(aj)){
+  const x=typeof v==='number'?{q:v}:v, a=m[t]||calc(t), medio=x.pm||pm(a)||pm(calc(t));
+  if(x.q>0) m[t]={...a,t,q:x.q,custo:medio*x.q,pmc:x.pm||a.pmc,ajustada:true,semPreco:!medio,semCusto:x.pm?false:a.semCusto}; else delete m[t];
+ }
+ for(const a of Object.values(m)) if(cot[a.t]) a.preco=cot[a.t].p;
+ return Object.values(m);
+}
+const soma=(a,f)=>a.reduce((s,x)=>s+f(x),0);
+const grupo=(a,k,f)=>a.reduce((o,x)=>(o[k(x)]=(o[k(x)]||0)+f(x),o),{});
+const item=(t,sub,val,extra='',cls='')=>`<li><div class="r"><b>${esc(t)}</b><b class="${cls}">${val}</b></div><div class="r"><small>${esc(sub)}</small><small>${extra}</small></div></li>`;
+const lista=a=>a.length?`<ul>${a.join('')}</ul>`:'<p>Nada para mostrar aqui.</p>';
+const sinal=v=>v>=0?'p':'n';
+const telas={
+ Carteira(){
+  const valor=a=>a.preco?a.preco*a.q:a.custo, c=posicoes().sort((a,b)=>valor(b)-valor(a)), tot=soma(c,valor);
+  const acoes=c.filter(a=>!a.t.startsWith('Tesouro'));
+  const comp=acoes.filter(a=>a.preco&&!a.semPreco), custo=soma(comp,a=>a.custo), res=soma(comp,valor)-custo;
+  const base=acoes.filter(a=>doc(a)!==null), bc=soma(base,custoCompra), dy=bc?soma(base,a=>prov12(a.t))/bc*100:0;
+  const topo=(snap?`<p class="big">${brl(tot)}</p><p>Valor de mercado no fechamento, pela Posição da B3${snap.data?' de '+snap.data:''}.</p>`+
+    (custo>0?`<p class="${sinal(res)}">Ações: ${brl(res)} (${qt(res/custo*100)}%) sobre custo de ${brl(custo)}</p>`:'')
+   :`<p class="big">${brl(tot)}</p><p>Custo de compra. Importe também o relatório de Posição da B3 para ver quantidades atuais e valor de mercado.</p>`)+
+   `<p>Dividend on cost (12 meses): <b>${qt(dy)}%</b></p>`+
+   (acoes.every(a=>a.liquido)?'<p><small>Custo líquido pela B3, desde a última vez que cada ação zerou: compras − vendas − proventos − opções. Sem taxas.</small></p>':'<p><small>Para o custo líquido, importe o histórico completo de Negociação. Sem ele, o preço médio é aproximado.</small></p>');
+  return topo+caixaCotacao()+'<h2>Posições</h2>'+
+  lista(c.map(a=>{const pct=tot?valor(a)/tot*100:0, l=a.preco&&!a.semPreco&&a.custo>0?valor(a)-a.custo:null, y=a.t.startsWith('Tesouro')?null:doc(a);
+   return `<li><div class="r"><b>${esc(a.t)}</b><b>${valor(a)?brl(valor(a)):'sem preço'}</b></div><div class="r"><small>${qt(a.q)}${a.semPreco?' unidades':` · custo ${brl(a.custo)}`}</small><small>${qt(pct)}%${l===null?'':` · <span class="${sinal(l)}">${qt(l/a.custo*100)}%</span>`}</small></div>${a.semPreco?'':`<div class="r"><small>${a.liquido?'Equilíbrio':'Preço médio'} ${brl(a.custo/a.q)}${a.pmc&&a.liquido?' · compra '+brl(a.pmc):''}</small><small>${y===null?'':'DY on cost '+qt(y)+'%'}</small></div>`}${a.planilha?`<small>Na sua planilha: custo ${brl(a.planilha)}</small><br>`:''}${a.semCusto||a.aLiquidar||a.ajustada?`<small>${[a.semCusto&&'preço incompleto',a.aLiquidar&&'com negócios a liquidar',a.ajustada&&'ajustada'].filter(Boolean).join(' · ')}</small>`:''}<div class="bar" style="width:${pct}%"></div><button class="link" data-abrir="${esc(a.t)}">Corrigir</button>${aberto===a.t?`<div><p><label for="nq">Quantidade de ${esc(a.t)}</label> <input id="nq" type="number" min="0" step="any" value="${+a.q.toFixed(2)}"></p><p><label for="np">Preço médio</label> <input id="np" type="number" min="0" step="any" value="${a.semPreco?'':+(a.custo/a.q).toFixed(2)}"></p><button class="btn" data-salvar="${esc(a.t)}">Salvar</button>${a.ajustada?` <button class="link" data-desfazer="${esc(a.t)}">Voltar ao cálculo</button>`:''}</div>`:''}</li>`}))+
+  '<h2>Falta um ativo?</h2><p><label for="nt">Código</label> <input id="nt" size="8"> <label for="nn">Quantidade</label> <input id="nn" type="number" min="0" step="any"> <button class="btn" data-novo="1">Adicionar</button></p>'+
+  (R.rendaFixa?'<p>CDB e LCA ainda não entram na carteira.</p>':'');
+ },
+ Proventos(){
+  const tot=soma(R.prov,p=>p.v),anos=grupo(R.prov,p=>p.d.slice(0,4),p=>p.v),ult=Object.keys(anos).sort().pop();
+  const do_=R.prov.filter(p=>p.d.startsWith(ult)),at=grupo(do_,p=>p.t,p=>p.v),max=Math.max(...Object.values(anos));
+  return `<p class="big">${brl(tot)}</p><p>Dividendos, JCP, rendimentos, reembolsos e outros créditos.</p><h2>Por ano</h2>`+
+  lista(Object.keys(anos).sort().reverse().map(a=>`<li><div class="r"><b>${a}</b><b>${brl(anos[a])}</b></div><div class="bar" style="width:${Math.max(0,anos[a]/max*100)}%"></div></li>`))+
+  (ult?`<h2>Por ativo em ${ult}</h2>`+lista(Object.entries(at).sort((a,b)=>b[1]-a[1]).map(([t,v])=>`<li class="r"><b>${esc(t)}</b><span>${brl(v)}</span></li>`)):'');
+ },
+ Vendas(){
+  const ok=R.vendas.filter(v=>!v.incerto),an=grupo(ok,v=>v.d.slice(0,4),v=>v.valor-v.custo),op=grupo(R.opcoes,o=>o.d.slice(0,4),o=>o.v);
+  return '<p>Resultado aproximado, sem taxas nem impostos. Operações de day trade não aparecem como ações no extrato. Não use para o Imposto de Renda.</p><h2>Ações, FIIs, BDRs e Tesouro</h2>'+
+  lista(Object.keys(an).sort().reverse().map(a=>`<li class="r"><b>${a}</b><b class="${sinal(an[a])}">${brl(an[a])}</b></li>`))+
+  '<h2>Opções: prêmios recebidos menos pagos</h2>'+lista(Object.keys(op).sort().reverse().map(a=>`<li class="r"><b>${a}</b><b class="${sinal(op[a])}">${brl(op[a])}</b></li>`))+
+  (R.futuros?`<p>${R.futuros} registros de contratos futuros ficaram de fora, porque o extrato não informa o valor.</p>`:'')+
+  '<h2>Últimas vendas</h2>'+lista(ok.slice(-20).reverse().map(v=>item(v.t,dt(v.d),brl(v.valor-v.custo),'venda de '+brl(v.valor),sinal(v.valor-v.custo))));
+ },
+ Lançar(){
+  const hoje=new Date().toLocaleDateString('sv-SE'), u=ultimaNeg();
+  return '<h2>Nova compra ou venda de ação, FII ou BDR</h2><p><label for="lc">Operação</label> <select id="lc"><option value="C">Compra</option><option value="V">Venda</option></select></p>'+
+  `<p><label for="lt">Código</label> <input id="lt" size="8" autocapitalize="characters"></p><p><label for="lq">Quantidade</label> <input id="lq" type="number" min="1" step="1" inputmode="numeric"></p><p><label for="lp">Preço</label> <input id="lp" type="number" min="0" step="any" inputmode="decimal"></p><p><label for="ld">Data</label> <input id="ld" type="date" value="${hoje}"></p><p><button class="btn" data-lancar="1">Lançar</button></p><p id="le" role="status"></p>`+
+  '<h2>Lançados por você</h2>'+lista(man.map((n,i)=>`<li><div class="r"><b>${n.c?'Compra':'Venda'} ${esc(n.t)}</b><b>${brl(n.v)}</b></div><div class="r"><small>${dt(n.d)} · ${qt(n.q)} × ${brl(n.p)}${n.d<=u?' · já coberto pela Negociação da B3':''}</small><button class="link" data-apagar="${i}">Remover</button></div></li>`));
+ },
+ Avisos(){return '<p>Confira estes ativos com as notas de corretagem.</p>'+lista(R.avisos.map(([t,m])=>`<li><b>${esc(t)}</b><br><small>${m.map(esc).join('<br>')}</small></li>`))}
+};
+function desenhar(){
+ $('app').hidden=!R;
+ if(!R){$('info').textContent='Importe os Excel de Movimentação, Posição e Negociação baixados em investidor.b3.com.br. Pode escolher vários de uma vez.';return}
+ $('info').textContent=`Movimentações de ${dt(R.de)} a ${dt(R.ate)}.`;
+ document.querySelector('nav').innerHTML=Object.keys(telas).map(n=>`<button role="tab" aria-selected="${n===aba}">${n}</button>`).join('');
+ $('v').innerHTML=telas[aba]();
+}
+$('v').onclick=e=>{
+ const d=e.target.dataset;
+ if(d.cotar)return cotar();
+ if(d.trocar){token='';return desenhar()}
+ if(d.token){const v=$('tk').value.trim();if(!v)return;token=v;try{localStorage.setItem(KEY+'-token',v)}catch(_){}return cotar()}
+ const gravar=()=>{try{localStorage.setItem(KEY+'-man',JSON.stringify(man))}catch(_){$('msg').textContent='Este navegador não deixou salvar o lançamento.'}desenhar()};
+ if(d.apagar){man.splice(+d.apagar,1);return gravar()}
+ if(d.lancar){
+  const t=$('lt').value.trim().toUpperCase().replace(/(\d)F$/,'$1'),q=parseFloat($('lq').value),p=parseFloat($('lp').value),data=$('ld').value,c=$('lc').value==='C';
+  if(!/^[A-Z0-9]{4}\d{1,2}$/.test(t)||!(q>0)||!(p>0)||!data){$('le').textContent='Preencha código, quantidade, preço e data.';return}
+  if(data<=ultimaNeg()){$('le').textContent=`A Negociação importada já vai até ${dt(ultimaNeg())}. Lance apenas datas posteriores.`;return}
+  if(!c&&!posicoes().some(a=>a.t===t&&a.q>=q)){$('le').textContent=`Você não tem ${qt(q)} de ${t} para vender.`;return}
+  man.push({d:data,c,k:'ac',t,q,p,v:q*p});return gravar();
+ }
+ if(d.abrir){aberto=aberto===d.abrir?'':d.abrir;return desenhar()}
+ let t=d.salvar||d.desfazer, q;
+ if(d.salvar) q=parseFloat($('nq').value);
+ if(d.novo){t=$('nt').value.trim().toUpperCase();q=parseFloat($('nn').value)}
+ if(!t)return;
+ const antes=aj[t], pm=d.salvar?parseFloat($('np').value):0;
+ const mostrado=d.salvar&&posicoes().find(a=>a.t===t), mudouPm=pm>0&&!(mostrado&&!mostrado.semPreco&&Math.abs(mostrado.custo/mostrado.q-pm)<0.006);
+ if(d.desfazer) delete aj[t]; else if(q>=0) aj[t]={q,pm:mudouPm?pm:antes?.pm}; else return;
+ aberto='';try{localStorage.setItem(KEY+'-aj',JSON.stringify(aj))}catch(_){$('msg').textContent='Este navegador não deixou salvar o ajuste.'}
+ desenhar();
+};
+document.querySelector('nav').onclick=e=>{if(e.target.tagName==='BUTTON'){aba=e.target.textContent;desenhar()}};
+$('f').onchange=async e=>{
+ const fs=[...e.target.files];if(!fs.length)return;$('msg').textContent='Lendo arquivos…';
+ try{
+  const novos=[];let p=null,ng=null,pl=null;
+  for(const f of fs){
+   const w=XLSX.read(await f.arrayBuffer());
+   if(w.SheetNames.includes('Operações')){pl=lerPlanilha(w);continue}
+   if(w.SheetNames.some(n=>/^(a[çc][õo]es|empr[ée]stimos|tesouro direto|fundo de investimento|etf|bdr|renda fixa)$/i.test(n.trim()))){p=lerPosicao(w,f.name);continue}
+   const prim=XLSX.utils.sheet_to_json(w.Sheets[w.SheetNames[0]]);
+   if(prim.length&&'Data do Negócio' in prim[0]){ng=juntarNeg(ng||[],lerNegociacao(prim));continue}
+   const l=XLSX.utils.sheet_to_json(w.Sheets[w.SheetNames[0]]);
+   if(!l.length||!COLS.every(c=>c in l[0]))throw new Error(`"${f.name}" não parece o extrato de Movimentação da B3.`);
+   novos.push(l.map(x=>Object.fromEntries(COLS.map(c=>[c,x[c]]))));
+  }
+  if(!novos.length&&!linhas.length)throw new Error('Importe o extrato de Movimentação junto com a Posição.');
+  if(novos.length)linhas=juntar(linhas.length?[linhas,...novos]:novos);R=calcular(linhas);
+  if(pl){plan=pl;try{localStorage.setItem(KEY+'-plan',JSON.stringify(pl))}catch(_){}}
+  if(ng){neg=juntarNeg(neg,ng);try{localStorage.setItem(KEY+'-neg',JSON.stringify(neg))}catch(_){}}
+  if(p){snap=p;try{localStorage.setItem(KEY+'-pos',JSON.stringify(p))}catch(_){}}
+  let ok=true;try{localStorage.setItem(KEY,JSON.stringify(linhas))}catch(_){ok=false}
+  $('msg').textContent=`${R.n} movimentações carregadas.`+(ok?'':' Este navegador não deixou salvar. Será preciso importar de novo ao reabrir.');
+  desenhar();
+ }catch(err){$('msg').textContent=err.message||'Não foi possível ler o arquivo.'}
+ e.target.value='';
+};
+let confirma=false;
+$('del').onclick=()=>{
+ if(!confirma){confirma=true;$('del').textContent='Toque de novo para apagar';return}
+ confirma=false;linhas=[];R=null;aj={};snap=null;neg=[];plan=null;man=[];cot={};token='';try{localStorage.removeItem(KEY+'-pos');localStorage.removeItem(KEY+'-neg');localStorage.removeItem(KEY+'-plan');localStorage.removeItem(KEY+'-man');localStorage.removeItem(KEY+'-cot');localStorage.removeItem(KEY+'-token');localStorage.removeItem(KEY);localStorage.removeItem(KEY+'-aj')}catch(_){}
+ $('del').textContent='Apagar dados deste aparelho';$('msg').textContent='Dados apagados.';desenhar();
+};
+try{const s=localStorage.getItem(KEY);if(s){linhas=JSON.parse(s);R=calcular(linhas)}}catch(_){}
+desenhar();
+cotar();
+</script>
+
+</body>
+</html>
