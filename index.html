@@ -27,6 +27,10 @@ ul{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid va
 li{padding:10px 12px;border-bottom:1px solid var(--line)}li:last-child{border:0}
 .r{display:flex;justify-content:space-between;gap:12px}.r>*{min-width:0}.r b{font-weight:600}
 small{color:var(--mut)}.bar{height:4px;background:var(--ac);border-radius:2px;margin-top:5px}
+.boxes{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.box{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;background:var(--card);color:var(--fg);border:2px solid var(--line);border-radius:12px;padding:12px;font:inherit;text-align:left;cursor:pointer}
+.box[aria-pressed=true]{border-color:var(--ac)}.box b{font-size:19px;white-space:nowrap}.box>*{pointer-events:none}
+@media (max-width:360px){.box b{font-size:16px}}
 .p{color:var(--pos)}.n{color:var(--neg)}
 </style>
 </head>
@@ -150,9 +154,16 @@ let snap=null;
 try{snap=JSON.parse(localStorage.getItem(KEY+'-pos'))}catch(_){}
 // relatório de Posição: soma ações livres e alugadas (doador); opções e renda fixa ficam de fora
 function lerPosicao(w,nome){
- const itens={};
+ const itens={}, rf=[];
  for(const n of w.SheetNames){
-  if(/op[çc][õo]es|renda fixa/i.test(n))continue;
+  if(/op[çc][õo]es/i.test(n))continue;
+  if(/renda fixa/i.test(n)){
+   for(const l of XLSX.utils.sheet_to_json(w.Sheets[n])){
+    const valor=['CURVA','MTM','FECHAMENTO'].map(k=>num(l['Valor Atualizado '+k]??0)).find(v=>v>0);
+    if(l['Produto']&&valor)rf.push({nome:String(l['Produto']).trim(),valor,venc:l['Vencimento']||''});
+   }
+   continue;
+  }
   for(const l of XLSX.utils.sheet_to_json(w.Sheets[n])){
    const q=num(l['Quantidade']??0); if(!l['Produto']||!q)continue;
    if(/empr[ée]st/i.test(n)&&l['Natureza']!=='Doador')continue;
@@ -163,7 +174,7 @@ function lerPosicao(w,nome){
   }
  }
  const d=nome.match(/(\d{4})-(\d{2})-(\d{2})/);
- return {data:d?`${d[3]}/${d[2]}/${d[1]}`:'',itens};
+ return {data:d?`${d[3]}/${d[2]}/${d[1]}`:'',itens,rf};
 }
 let neg=[];
 try{neg=JSON.parse(localStorage.getItem(KEY+'-neg'))||[]}catch(_){}
@@ -239,7 +250,7 @@ function lerPlanilha(w){
 }
 // proventos dos 12 meses até o fim do extrato, sem aluguel nem frações
 // vendas pelo preço médio de compra, usando o histórico de Negociação
-let anoOp='';
+let anoOp='', caixa='pat';
 function detalheOpcoes(){
  const todos=negocios(), ops=todos.filter(n=>n.k==='op');
  if(!ops.length)return '<p>Para ver cada operação, importe a Negociação.</p>';
@@ -343,20 +354,30 @@ const lista=a=>a.length?`<ul>${a.join('')}</ul>`:'<p>Nada para mostrar aqui.</p>
 const sinal=v=>v>=0?'p':'n';
 const telas={
  Carteira(){
-  const valor=a=>a.preco?a.preco*a.q:a.custo, c=posicoes().sort((a,b)=>valor(b)-valor(a)), tot=soma(c,valor);
-  const acoes=c.filter(a=>!a.t.startsWith('Tesouro'));
+  const valor=a=>a.preco?a.preco*a.q:a.custo, c=posicoes().sort((a,b)=>valor(b)-valor(a));
+  const acoes=c.filter(a=>!a.t.startsWith('Tesouro')), tes=c.filter(a=>a.t.startsWith('Tesouro'));
+  const titulos=[...tes.map(a=>({nome:a.t,valor:valor(a),custo:a.semPreco?0:a.custo,extra:qt(a.q)+' un.'})),...(snap?.rf||[]).map(x=>({nome:x.nome,valor:x.valor,extra:x.venc?'vence em '+x.venc:''}))];
+  const rv=soma(acoes,valor), rf=soma(titulos,x=>x.valor), tot=rv+rf;
   const comp=acoes.filter(a=>a.preco&&!a.semPreco), custo=soma(comp,a=>a.custo), res=soma(comp,valor)-custo;
   const base=acoes.filter(a=>doc(a)!==null), bc=soma(base,custoCompra), dy=bc?soma(base,a=>prov12(a.t))/bc*100:0;
-  const topo=(snap?`<p class="big">${brl(tot)}</p><p>${Object.keys(cot).length?'Valor de mercado pelas últimas cotações consultadas.':'Valor de mercado no fechamento, pela Posição da B3'+(snap.data?' de '+snap.data:'')+'.'}</p>`+
-    (custo>0?`<p class="${sinal(res)}">Ações: ${brl(res)} (${qt(res/custo*100)}%) sobre custo de ${brl(custo)}</p>`:'')
-   :`<p class="big">${brl(tot)}</p><p>Custo de compra. Importe também o relatório de Posição da B3 para ver quantidades atuais e valor de mercado.</p>`)+
-   `<p>Dividend on cost (12 meses): <b>${qt(dy)}%</b></p>`+
-   (acoes.every(a=>a.liquido)?'<p><small>Custo líquido pela B3, desde a última vez que cada ação zerou: compras − vendas − proventos − opções. Sem taxas.</small></p>':'<p><small>Para o custo líquido, importe o histórico completo de Negociação. Sem ele, o preço médio é aproximado.</small></p>');
-  return topo+caixaCotacao()+'<h2>Posições</h2>'+
-  lista(c.map(a=>{const pct=tot?valor(a)/tot*100:0, l=a.preco&&!a.semPreco&&a.custo>0?valor(a)-a.custo:null, y=a.t.startsWith('Tesouro')?null:doc(a);
+  const de=new Date(Date.parse(R.ate)-365*864e5).toISOString().slice(0,10);
+  const p12=soma(R.prov.filter(p=>p.d>de&&/^(Dividendo|Juros|Rendimento|Reembolso)/.test(p.tipo)),p=>p.v);
+  const pct=v=>tot?qt(v/tot*100)+'% do total':'';
+  const bloco=(id,nome,v,sub,cls='')=>`<button class="box" data-caixa="${id}" aria-pressed="${caixa===id}"><span>${nome}</span><b>${brl(v)}</b><small class="${cls}">${sub}</small></button>`;
+  const caixas='<div class="boxes">'+bloco('pat','Patrimônio',tot,'renda variável + fixa')+
+   bloco('rv','Renda variável',rv,custo>0?`${res>0?'+':''}${qt(res/custo*100)}% sobre o custo`:pct(rv),custo>0?sinal(res):'')+
+   bloco('prov','Proventos',p12,'últimos 12 meses')+bloco('rf','Renda fixa',rf,pct(rf))+'</div>';
+  if(caixa==='prov')return caixas+telas.Proventos();
+  if(caixa==='rf')return caixas+'<h2>Títulos</h2>'+lista(titulos.map(x=>item(x.nome,x.extra,brl(x.valor),x.custo?'aplicado '+brl(x.custo):'')))+
+   (snap?.rf?'':'<p>Importe de novo o relatório de Posição para incluir os CDBs.</p>')+'<p><small>Valores do relatório de Posição'+(snap?.data?' de '+snap.data:'')+'. LCA e LCI entram quando aparecem nele.</small></p>';
+  if(caixa==='pat')return caixas+'<h2>Composição</h2>'+lista([['Renda variável',rv],['Renda fixa',rf]].map(([n,v])=>`<li><div class="r"><b>${n}</b><b>${brl(v)}</b></div><small>${pct(v)}</small><div class="bar" style="width:${tot?v/tot*100:0}%"></div></li>`))+
+   '<p><small>'+(Object.keys(cot).length?'Ações pelas últimas cotações consultadas.':snap?'Preços do relatório de Posição'+(snap.data?' de '+snap.data:'')+'.':'Ações pelo custo, até importar a Posição.')+' Opções em aberto não entram.</small></p>'+caixaCotacao();
+  return caixas+(custo>0?`<p class="${sinal(res)}">Resultado: ${brl(res)} sobre custo de ${brl(custo)}</p>`:'')+`<p>Dividend on cost (12 meses): <b>${qt(dy)}%</b></p>`+
+   (acoes.every(a=>a.liquido)?'<p><small>Custo líquido: compras − vendas − proventos − opções, desde a última vez que cada ação zerou. Sem taxas.</small></p>':'<p><small>Para o custo líquido, importe o histórico completo de Negociação. Sem ele, o preço médio é aproximado.</small></p>')+
+   caixaCotacao()+'<h2>Posições</h2>'+
+  lista(acoes.map(a=>{const pct=tot?valor(a)/rv*100:0, l=a.preco&&!a.semPreco&&a.custo>0?valor(a)-a.custo:null, y=a.t.startsWith('Tesouro')?null:doc(a);
    return `<li><div class="r"><b>${esc(a.t)}</b><b>${valor(a)?brl(valor(a)):'sem preço'}</b></div><div class="r"><small>${qt(a.q)}${a.semPreco?' unidades':` · custo ${brl(a.custo)}`}</small><small>${qt(pct)}%${l===null?'':` · <span class="${sinal(l)}">${qt(l/a.custo*100)}%</span>`}</small></div>${a.semPreco?'':`<div class="r"><small>${a.liquido?'Equilíbrio':'Preço médio'} ${brl(a.custo/a.q)}${a.pmc&&a.liquido?' · compra '+brl(a.pmc):''}</small><small>${y===null?'':'DY on cost '+qt(y)+'%'}</small></div>`}${a.planilha?`<small>Na sua planilha: custo ${brl(a.planilha)}</small><br>`:''}${a.semCusto||a.aLiquidar||a.ajustada?`<small>${[a.semCusto&&'preço incompleto',a.aLiquidar&&'com negócios a liquidar',a.ajustada&&'ajustada'].filter(Boolean).join(' · ')}</small>`:''}<div class="bar" style="width:${pct}%"></div><div class="r"><span>${a.preco?(a.t.startsWith('Tesouro')?'Valor unitário ':'Cotação ')+'<b>'+brl(a.preco)+'</b>':'Sem cotação'}</span>${a.variacao===undefined?'':`<small class="${sinal(a.variacao)}">${a.variacao>0?'+':''}${qt(a.variacao)}% no dia</small>`}</div><button class="link" data-abrir="${esc(a.t)}">Corrigir</button>${aberto===a.t?`<div><p><label for="nq">Quantidade de ${esc(a.t)}</label> <input id="nq" type="number" min="0" step="any" value="${+a.q.toFixed(2)}"></p><p><label for="np">Preço médio</label> <input id="np" type="number" min="0" step="any" value="${a.semPreco?'':+(a.custo/a.q).toFixed(2)}"></p><button class="btn" data-salvar="${esc(a.t)}">Salvar</button>${a.ajustada?` <button class="link" data-desfazer="${esc(a.t)}">Voltar ao cálculo</button>`:''}</div>`:''}</li>`}))+
-  '<h2>Falta um ativo?</h2><p><label for="nt">Código</label> <input id="nt" size="8"> <label for="nn">Quantidade</label> <input id="nn" type="number" min="0" step="any"> <button class="btn" data-novo="1">Adicionar</button></p>'+
-  (R.rendaFixa?'<p>CDB e LCA ainda não entram na carteira.</p>':'');
+  '<h2>Falta um ativo?</h2><p><label for="nt">Código</label> <input id="nt" size="8"> <label for="nn">Quantidade</label> <input id="nn" type="number" min="0" step="any"> <button class="btn" data-novo="1">Adicionar</button></p>';
  },
  Proventos(){
   const tot=soma(R.prov,p=>p.v),anos=grupo(R.prov,p=>p.d.slice(0,4),p=>p.v),ult=Object.keys(anos).sort().pop();
@@ -390,11 +411,13 @@ function desenhar(){
  $('app').hidden=!R;
  if(!R){$('info').textContent='Importe os Excel de Movimentação, Posição e Negociação baixados em investidor.b3.com.br. Pode escolher vários de uma vez.';return}
  $('info').textContent=`Movimentações de ${dt(R.de)} a ${dt(R.ate)}.`;
- document.querySelector('nav').innerHTML=Object.keys(telas).map(n=>`<button role="tab" aria-selected="${n===aba}">${n}</button>`).join('');
+ document.querySelector('nav').innerHTML=Object.keys(telas).filter(n=>n!=='Proventos').map(n=>`<button role="tab" aria-selected="${n===aba}">${n}</button>`).join('');
  $('v').innerHTML=telas[aba]();
 }
 $('v').onclick=e=>{
  const d=e.target.dataset;
+ const cx=e.target.closest('[data-caixa]');
+ if(cx){caixa=cx.dataset.caixa;return desenhar()}
  if(d.cotar)return cotar();
  if(d.trocar){token='';return desenhar()}
  if(d.token){const v=$('tk').value.trim();if(!v)return;token=v;try{localStorage.setItem(KEY+'-token',v)}catch(_){}return cotar()}
