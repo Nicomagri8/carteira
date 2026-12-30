@@ -41,6 +41,10 @@ small{color:var(--mut)}.bar{height:4px;background:var(--ac);border-radius:2px;ma
 <p id="info">Importe os Excel de Movimentação, Posição e Negociação baixados em investidor.b3.com.br. Pode escolher vários de uma vez.</p>
 <p><input type="file" id="f" accept=".xlsx" multiple aria-label="Arquivos Excel"><label class="btn" for="f">Importar extratos</label></p>
 <p id="msg" role="status"></p>
+<h2>Cópia de segurança</h2>
+<p><button class="btn" id="bk" type="button">Salvar cópia</button> <input type="file" id="rs" accept=".json,application/json"><label class="link" for="rs">Restaurar cópia</label></p>
+<p><small>Leva seus dados para outro aparelho. O arquivo contém suas operações, então guarde-o só para você. A chave da brapi não vai junto.</small></p>
+<p id="bkm" role="status"></p>
 <div id="app" hidden>
 <nav role="tablist"></nav><section id="v"></section>
 <p><button class="link" id="del">Apagar dados deste aparelho</button></p>
@@ -408,6 +412,7 @@ const telas={
  Avisos(){return '<p>Confira estes ativos com as notas de corretagem.</p>'+lista(R.avisos.map(([t,m])=>`<li><b>${esc(t)}</b><br><small>${m.map(esc).join('<br>')}</small></li>`))}
 };
 function desenhar(){
+ $('bk').hidden=!R;
  $('app').hidden=!R;
  if(!R){$('info').textContent='Importe os Excel de Movimentação, Posição e Negociação baixados em investidor.b3.com.br. Pode escolher vários de uma vez.';return}
  $('info').textContent=`Movimentações de ${dt(R.de)} a ${dt(R.ate)}.`;
@@ -473,6 +478,37 @@ $('del').onclick=()=>{
  if(!confirma){confirma=true;$('del').textContent='Toque de novo para apagar';return}
  confirma=false;linhas=[];R=null;aj={};snap=null;neg=[];plan=null;man=[];cot={};token='';try{localStorage.removeItem(KEY+'-pos');localStorage.removeItem(KEY+'-neg');localStorage.removeItem(KEY+'-plan');localStorage.removeItem(KEY+'-man');localStorage.removeItem(KEY+'-cot');localStorage.removeItem(KEY+'-token');localStorage.removeItem(KEY);localStorage.removeItem(KEY+'-aj')}catch(_){}
  $('del').textContent='Apagar dados deste aparelho';$('msg').textContent='Dados apagados.';desenhar();
+};
+// cópia de segurança: tudo que o app guarda, menos a chave da brapi
+const PARTES=['','-aj','-pos','-neg','-plan','-man','-cot'];
+$('bk').onclick=()=>{
+ const dados={};
+ for(const p of PARTES){const v=localStorage.getItem(KEY+p);if(v!==null)dados[p]=v}
+ if(!dados['']){$('bkm').textContent='Não há dados salvos neste aparelho. Importe os extratos primeiro.';return}
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({app:KEY,versao:1,dados})],{type:'application/json'}));
+ a.download=`carteira-copia-${new Date().toLocaleDateString('sv-SE')}.json`;
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+ $('bkm').textContent='Cópia salva na pasta de downloads.';
+};
+let pendente=null;
+function restaurar(dados){
+ const antes={};
+ for(const p of PARTES)antes[p]=localStorage.getItem(KEY+p);
+ const gravar=o=>{for(const p of PARTES)localStorage.removeItem(KEY+p);for(const p of PARTES)if(typeof o[p]==='string')localStorage.setItem(KEY+p,o[p])};
+ try{gravar(dados);location.reload()}
+ catch(_){try{gravar(antes)}catch(e){}$('bkm').textContent='Não foi possível salvar a cópia neste navegador. Nada foi alterado.'}
+}
+$('rs').onchange=async e=>{
+ const f=e.target.files[0];e.target.value='';if(!f)return;
+ try{
+  const c=JSON.parse(await f.text());
+  if(c.app!==KEY||!Array.isArray(JSON.parse(c.dados[''])))throw 0;
+  if(!R)return restaurar(c.dados);
+  pendente=c.dados;
+  $('bkm').innerHTML='Isso substitui os dados deste aparelho. <button class="btn" type="button" id="rsok">Substituir</button>';
+  $('rsok').onclick=()=>restaurar(pendente);
+ }catch(_){$('bkm').textContent='Esse arquivo não é uma cópia de segurança do app.'}
 };
 try{const s=localStorage.getItem(KEY);if(s){linhas=JSON.parse(s);R=calcular(linhas)}}catch(_){}
 desenhar();
